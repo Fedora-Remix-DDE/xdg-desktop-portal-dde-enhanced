@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(PkgConfig REQUIRED)
 pkg_get_variable(WlrProtocols_PKGDATADIR wlr-protocols pkgdatadir)
 pkg_get_variable(WAYLANDPROTOCOlS_PKGDATADIR wayland-protocols pkgdatadir)
-find_package(Qt6 COMPONENTS REQUIRED Core DBus WaylandClient WaylandScannerTools Quick)
+find_package(Qt6 COMPONENTS REQUIRED Core Concurrent DBus WaylandClient WaylandScannerTools Quick)
 if(Qt6_VERSION VERSION_GREATER_EQUAL 6.10)
   find_package(Qt6 COMPONENTS GuiPrivate WaylandClientPrivate REQUIRED)
 endif()
@@ -21,10 +21,12 @@ pkg_check_modules(XKBCOMMON IMPORTED_TARGET xkbcommon REQUIRED)
 add_library(xdg-desktop-portal-dde-wayland SHARED
     loggings.h
     loggings.cpp
-    portalwaylandcontext.h
-    portalwaylandcontext.cpp
     screenshotportal.h
     screenshotportal.cpp
+    screenshotimage.h
+    screenshotimage.cpp
+    foreignparent.h
+    foreignparent.cpp
     abstractwaylandportal.h
     treelandintegration.h
     treelandintegration.cpp
@@ -105,6 +107,7 @@ qt6_generate_wayland_protocol_client_sources(xdg-desktop-portal-dde-wayland FILE
     ${WAYLANDPROTOCOlS_PKGDATADIR}/staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml
     ${WAYLANDPROTOCOlS_PKGDATADIR}/staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml
     ${WAYLANDPROTOCOlS_PKGDATADIR}/staging/ext-image-capture-source/ext-image-capture-source-v1.xml
+    ${WAYLANDPROTOCOlS_PKGDATADIR}/unstable/xdg-foreign/xdg-foreign-unstable-v2.xml
     ${TREELAND_PROTOCOLS_DATA_DIR}/treeland-wallpaper-manager-unstable-v1.xml
     ${TREELAND_PROTOCOLS_DATA_DIR}/treeland-appearance-unstable-v1.xml
 )
@@ -149,6 +152,7 @@ qt_add_qml_module(xdg-desktop-portal-dde-wayland
 target_link_libraries(xdg-desktop-portal-dde-wayland
 PUBLIC
     Qt6::Core
+    Qt6::Concurrent
     Qt6::Gui
     Qt6::Widgets
     Qt6::DBus

@@ -29,6 +29,10 @@ set(SRC
     xdg-desktop-portal-dde.cpp
     ddesktopportal.h
     ddesktopportal.cpp
+    # Both contexts construct application adaptors (Settings, GlobalShortcuts).
+    # The Wayland library must also link without the portal executable.
+    wayland/portalwaylandcontext.h
+    wayland/portalwaylandcontext.cpp
     screenshot.h
     screenshot.cpp
     background.h
@@ -57,6 +61,8 @@ set(SRC
     account.cpp
     access.cpp
     access.h
+    accessdialogtypes.h
+    accessdialogtypes.cpp
     globalshortcut.h
     globalshortcut.cpp
     globalshortcuttypes.h
