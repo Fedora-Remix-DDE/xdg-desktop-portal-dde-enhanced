@@ -7,6 +7,26 @@
 #include <QObject>
 #include <QtQmlIntegration>
 
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+// QScreen::refreshRate() can be zero or NaN for virtual/headless outputs.
+// A zero max_framerate makes PipeWire negotiate a 1 fps stream, so fall back
+// to a sane desktop default and clamp absurd values.
+inline uint32_t saneScreencastFramerate(qreal refreshRate)
+{
+    constexpr uint32_t fallbackFramerate = 60;
+    constexpr uint32_t maximumFramerate = 240;
+    if (!std::isfinite(refreshRate) || refreshRate < 1.0) {
+        return fallbackFramerate;
+    }
+    return std::clamp<uint32_t>(
+            static_cast<uint32_t>(std::lround(refreshRate)),
+            1U,
+            maximumFramerate);
+}
+
 class PortalCommon : public QObject
 {
     Q_OBJECT
