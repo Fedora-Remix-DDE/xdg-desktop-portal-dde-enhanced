@@ -9,13 +9,23 @@
 #include "toplevelmodel.h"
 
 #include <QDBusArgument>
+#include <QObject>
+#include <QPointer>
+
+#include <functional>
+#include <memory>
 
 struct Stream {
-    AbstractPipeWireStream *stream = nullptr;
-    uint nodeId;
+    QPointer<AbstractPipeWireStream> stream;
+    uint nodeId = SPA_ID_INVALID;
     QVariantMap map;
-    bool isValid() const { return stream; }
-    void close() { stream->deleteLater(); }
+    bool isValid() const { return !stream.isNull() && nodeId != SPA_ID_INVALID; }
+    void close() const
+    {
+        if (stream) {
+            stream->deleteLater();
+        }
+    }
 };
 
 typedef QList<Stream> Streams;
@@ -37,17 +47,40 @@ public:
     void init();
     bool isStreamingEnbled() const;
     bool isStreamingAvailable() const;
+    bool isOutputStreamingAvailable() const;
+    bool isToplevelStreamingAvailable() const;
+    bool isStreamActive(AbstractPipeWireStream *stream) const;
+    bool isToplevelAvailable(const ToplevelInfoPtr &toplevel) const;
 
-    Stream startStreamingOutput(QScreen *screen, PortalCommon::CursorModes mode);
+    using StreamCallback = std::function<void(Stream)>;
+
+    void startStreamingOutput(QScreen *screen,
+                              PortalCommon::CursorModes mode,
+                              QObject *context,
+                              StreamCallback callback);
     // Stream startStreamingRegion(const QRect &region, PortalCommon::CursorModes mode);
-    Stream startStreamingToplevel(ToplevelInfo *toplevel, PortalCommon::CursorModes mode);
+    void startStreamingToplevel(const ToplevelInfoPtr &toplevel,
+                                PortalCommon::CursorModes mode,
+                                QObject *context,
+                                StreamCallback callback);
 
-    Stream startStreaming(AbstractPipeWireStream *stream, const QVariantMap &streamOptions);
-    void stopStreaming(uint nodeId);
+    void startStreaming(AbstractPipeWireStream *stream,
+                        const QVariantMap &streamOptions,
+                        QObject *context,
+                        StreamCallback callback);
+    void cancelStreaming(QObject *owner);
+    void stopStreaming(AbstractPipeWireStream *stream);
 
 private:
+    struct PendingStream {
+        QPointer<AbstractPipeWireStream> stream;
+        QPointer<QObject> owner;
+        std::shared_ptr<bool> canceled;
+    };
+
     friend class ScreencastPortalWayland;
     QList<Stream> m_streams;
+    QList<PendingStream> m_pendingStreams;
     QPointer<ScreenCastContext> m_context;
 };
 

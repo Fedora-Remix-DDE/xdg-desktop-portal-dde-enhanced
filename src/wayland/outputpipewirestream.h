@@ -7,6 +7,7 @@
 #include "abstractpipewirestream.h"
 #include "protocols/imagecapturesource.h"
 
+#include <QPointer>
 #include <QScreen>
 
 class OutputPipeWireStream : public AbstractPipeWireStream
@@ -19,11 +20,10 @@ public:
                          QObject *parent = nullptr);
 
     int startScreencast() override;
-    void startframeCapture() override;
 
 private Q_SLOTS:
     void handleScreenRemoved(QScreen *screen);
 
 private:
-    QScreen *m_output = nullptr;
+    QPointer<QScreen> m_output;
 };

@@ -11,6 +11,7 @@
 #include "toplevelmodel.h"
 
 #include <QObject>
+#include <QDBusMessage>
 #include <QDBusObjectPath>
 #include <QSystemTrayIcon>
 #include <QMenu>
@@ -33,7 +34,10 @@ public:
     ScreencastPortalWayland(PortalWaylandContext *context);
     ~ScreencastPortalWayland() override;
 
-    uint version() const { return 6;}
+    // Version 6 adds the pipewire-serial stream property.  This backend still
+    // targets streams by PipeWire node id, so claiming version 6 would be
+    // misleading; version 5 covers every feature implemented here.
+    uint version() const { return 5; }
     uint AvailableSourceTypes() const;
     uint AvailableCursorModes() const;
 
@@ -59,11 +63,11 @@ public Q_SLOTS:
                uint &replyResponse,
                QVariantMap &replyResults);
 private:
-    static std::pair<PortalResponse::Response, QVariantMap> continueStartAfterDialog(ScreenCastSession *session,
-                                                                              const QList<QPointer<QScreen>> &selectedOutputs,
-                                                                              const QRect &selectedRegion,
-                                                                              const QList<ToplevelInfo *> selectedToplevel,
-                                                                              bool allowRestore);
+    class StartOperation;
+
+    void activateSessionIndicator(ScreenCastSession *session);
+    void updateTrayToolTip();
+
 private:
     QSystemTrayIcon *m_tray;
     QMenu m_menu;

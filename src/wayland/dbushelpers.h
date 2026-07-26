@@ -18,6 +18,7 @@
 #include <QMap>
 #include <QString>
 
+
 namespace PortalResponse
 {
 enum Response : unsigned {
@@ -81,16 +82,3 @@ public:
 using OptionList = QList<Option>;
 QDBusArgument &operator<<(QDBusArgument &arg, const Option &option);
 const QDBusArgument &operator>>(const QDBusArgument &arg, Option &option);
-
-inline void delayReply(const QDBusMessage &message,
-                       auto *dialog,
-                       auto *contextObject,
-                       auto &&callback)
-{
-    message.setDelayedReply(true);
-    QObject::connect(dialog, &std::remove_pointer_t<decltype(dialog)>::finished,
-                     contextObject, [message, callback](const auto &result) {
-                         const auto reply = message.createReply(std::invoke(callback, result));
-                         QDBusConnection::sessionBus().send(reply);
-                     });
-}
