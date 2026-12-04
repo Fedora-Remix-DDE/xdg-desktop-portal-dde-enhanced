@@ -5,6 +5,7 @@
 #include "ddesktopportal.h"
 #include "access.h"
 #include "filechooser.h"
+#include "notification.h"
 #include "wayland/portalwaylandcontext.h"
 #include "wayland/toplevelmodel.h"
 #include "wayland/restoredata.h"
@@ -60,6 +61,7 @@ int main(int argc, char *argv[])
             PortalWaylandContext *waylandContext = new PortalWaylandContext(&a);
             new FileChooserPortal(waylandContext);
             new AccessPortal(waylandContext);
+            new NotificationPortal(waylandContext);
             if (sessionBus.registerObject(QStringLiteral("/org/freedesktop/portal/desktop"),
                                           waylandContext,
                                           QDBusConnection::ExportAdaptors)) {

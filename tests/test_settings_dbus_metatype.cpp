@@ -102,6 +102,7 @@ int main(int argc, char *argv[])
         QGSettings interfaceSettings(QByteArrayLiteral("org.gnome.desktop.interface"));
         QGSettings wmSettings(QByteArrayLiteral("org.gnome.desktop.wm.preferences"));
         const QString expectedTheme = interfaceSettings.get(QStringLiteral("gtkTheme")).toString();
+        const QString expectedImModule = interfaceSettings.get(QStringLiteral("gtkImModule")).toString();
         const QString expectedButtonLayout = wmSettings.get(QStringLiteral("buttonLayout")).toString();
 
         VariantMapMap gnomeSettings;
@@ -113,10 +114,14 @@ int main(int argc, char *argv[])
                 Qt::DirectConnection,
                 Q_RETURN_ARG(VariantMapMap, gnomeSettings),
                 Q_ARG(QStringList, gnomeGroups));
+        const QVariantMap interfaceSettingsMap =
+                gnomeSettings.value(QStringLiteral("org.gnome.desktop.interface"));
         if (!gnomeInvoked
-            || gnomeSettings.value(QStringLiteral("org.gnome.desktop.interface")).value(QStringLiteral("gtk-theme")).toString() != expectedTheme
+            || interfaceSettingsMap.value(QStringLiteral("gtk-theme")).toString() != expectedTheme
+            || !interfaceSettingsMap.contains(QStringLiteral("gtk-im-module"))
+            || interfaceSettingsMap.value(QStringLiteral("gtk-im-module")).toString() != expectedImModule
             || gnomeSettings.value(QStringLiteral("org.gnome.desktop.wm.preferences")).value(QStringLiteral("button-layout")).toString() != expectedButtonLayout) {
-            std::cerr << "ReadAll did not forward the GTK appearance values\n";
+            std::cerr << "ReadAll did not forward the GTK interface values\n";
             return 1;
         }
 
@@ -131,6 +136,22 @@ int main(int argc, char *argv[])
                                           Q_ARG(QDBusMessage, QDBusMessage()));
         if (!gtkReadInvoked || gtkTheme.variant().toString() != expectedTheme) {
             std::cerr << "Settings.Read did not return the GTK theme value\n";
+            return 1;
+        }
+
+        QDBusVariant gtkImModule;
+        const bool imModuleReadInvoked =
+                QMetaObject::invokeMethod(&portal,
+                                          "Read",
+                                          Qt::DirectConnection,
+                                          Q_RETURN_ARG(QDBusVariant, gtkImModule),
+                                          Q_ARG(QString, QStringLiteral("org.gnome.desktop.interface")),
+                                          Q_ARG(QString, QStringLiteral("gtk-im-module")),
+                                          Q_ARG(QDBusMessage, QDBusMessage()));
+        if (!imModuleReadInvoked
+            || gtkImModule.variant().metaType() != QMetaType::fromType<QString>()
+            || gtkImModule.variant().toString() != expectedImModule) {
+            std::cerr << "Settings.Read did not return the GTK input method module\n";
             return 1;
         }
     }
