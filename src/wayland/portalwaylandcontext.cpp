@@ -32,12 +32,19 @@ PortalWaylandContext::PortalWaylandContext(QObject *parent)
     auto *settings = new SettingsPortal(this);
     auto *appearance = new TreelandAppearance();
     appearance->setParent(this);
+    connect(appearance, &TreelandAppearance::activeChanged, settings, [settings, appearance] {
+        if (!appearance->isActive())
+            settings->resetAppearance();
+    });
     connect(appearance, &TreelandAppearance::colorSchemeChanged, settings,
             [settings](uint32_t scheme) {
-                settings->setColorScheme(
-                        scheme == QtWayland::treeland_appearance_v1::color_scheme_dark
-                                ? SettingsPortal::PreferDark
-                                : SettingsPortal::PreferLight);
+                using Appearance = QtWayland::treeland_appearance_v1;
+                if (scheme == Appearance::color_scheme_dark)
+                    settings->setColorScheme(SettingsPortal::PreferDark);
+                else if (scheme == Appearance::color_scheme_light)
+                    settings->setColorScheme(SettingsPortal::PreferLight);
+                else
+                    settings->setColorScheme(SettingsPortal::NoPreference);
             });
     connect(appearance, &TreelandAppearance::accentColorChanged, settings,
             [settings](const QColor &color) { settings->setAccentColor(color); });

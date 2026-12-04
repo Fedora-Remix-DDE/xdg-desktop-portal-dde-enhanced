@@ -59,7 +59,8 @@ int main(int argc, char *argv[])
             "ReadAll",
             Qt::DirectConnection,
             Q_RETURN_ARG(VariantMapMap, settings),
-            Q_ARG(QStringList, QStringList{ QStringLiteral("org.freedesktop.appearance") }));
+            Q_ARG(QStringList, QStringList{ QStringLiteral("org.freedesktop.appearance") }),
+            Q_ARG(QDBusMessage, QDBusMessage()));
     if (!invoked) {
         std::cerr << "Could not invoke Settings.ReadAll with a VariantMapMap return value\n";
         return 1;

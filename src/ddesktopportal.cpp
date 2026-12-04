@@ -24,8 +24,8 @@ DDesktopPortal::DDesktopPortal(QObject *parent)
     , m_notification(new NotificationPortal(this))
     , m_access(new AccessPortal(this))
 {
-    const QByteArray &xdgCurrentDesktop = qgetenv("XDG_CURRENT_DESKTOP").toUpper();
-    if (xdgCurrentDesktop == "DDE" || xdgCurrentDesktop == "DEEPIN") {
+    const auto desktops = qgetenv("XDG_CURRENT_DESKTOP").toUpper().split(':');
+    if (desktops.contains("DDE") || desktops.contains("DEEPIN")) {
         m_screenshot = new ScreenshotPortal(this);
         m_background = new BackgroundPortal(this);
         m_settings = new SettingsPortal(this);

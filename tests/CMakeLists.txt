@@ -1,5 +1,6 @@
 find_package(Qt6 REQUIRED COMPONENTS Core DBus Gui Test Widgets)
 find_package(Dtk6 REQUIRED COMPONENTS Widget)
+find_program(DBUS_RUN_SESSION_EXECUTABLE dbus-run-session REQUIRED)
 
 add_executable(test-settings-dbus-metatype
     test_settings_dbus_metatype.cpp
@@ -63,10 +64,22 @@ target_include_directories(test-sealed-memfd PRIVATE
 
 add_test(NAME sealed-memfd COMMAND test-sealed-memfd)
 
-add_test(NAME settings-dbus-metatype COMMAND test-settings-dbus-metatype)
+add_test(NAME settings-dbus-metatype
+         COMMAND ${DBUS_RUN_SESSION_EXECUTABLE} -- $<TARGET_FILE:test-settings-dbus-metatype>)
 set_tests_properties(settings-dbus-metatype PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
 )
+
+qt_add_executable(test-settings-sources
+    test_settings_sources.cpp
+    ${CMAKE_SOURCE_DIR}/src/settings.cpp
+    ${CMAKE_SOURCE_DIR}/src/settings.h
+)
+target_include_directories(test-settings-sources PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test-settings-sources PRIVATE Qt6::DBus Qt6::Test Qt6::Widgets)
+add_test(NAME settings-sources
+         COMMAND ${DBUS_RUN_SESSION_EXECUTABLE} -- $<TARGET_FILE:test-settings-sources>)
+set_tests_properties(settings-sources PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 qt_add_executable(test-global-shortcuts-contract
     test_global_shortcuts_contract.cpp
@@ -130,7 +143,6 @@ target_link_libraries(test-global-shortcuts-controller PRIVATE
     Qt6::Test
 )
 
-find_program(DBUS_RUN_SESSION_EXECUTABLE dbus-run-session REQUIRED)
 add_test(NAME global-shortcuts-controller
          COMMAND ${DBUS_RUN_SESSION_EXECUTABLE} -- $<TARGET_FILE:test-global-shortcuts-controller>)
 

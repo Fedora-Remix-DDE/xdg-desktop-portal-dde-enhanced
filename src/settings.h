@@ -14,8 +14,6 @@
 #include <QEvent>
 
 class QDBusMessage;
-class QDBusInterface;
-class QPalette;
 
 class SettingsPortal : public QDBusAbstractAdaptor
 {
@@ -39,32 +37,35 @@ public:
     // Values reported by the compositor, used instead of the Qt palette once set.
     void setColorScheme(uint scheme);
     void setAccentColor(const QColor &color);
+    void resetAppearance();
 
 public slots:
-    QMap<QString, QVariantMap> ReadAll(const QStringList &groups);
+    QMap<QString, QVariantMap> ReadAll(const QStringList &groups, const QDBusMessage &message);
     QDBusVariant Read(const QString &group, const QString &key, const QDBusMessage &message);
 
 signals:
     void SettingChanged(const QString &group, const QString &key, const QDBusVariant &value);
 private slots:
-    void initAppearanceService();
-    void dropAppearanceService();
     void onAppearanceChanged(const QString &property, const QString &value);
-    void refreshFromAppearanceService();
+    void onGtkSettingChanged(const QString &group, const QString &key, const QDBusVariant &value);
 private:
-    void onPaletteChanged(const QPalette &palette);
-    QVariant appearanceProperty(const QString &name);
+    void refreshFromAppearanceService();
+    void onPaletteChanged();
+    void updateColorScheme(uint scheme);
+    void updateAccentColor(const QColor &color);
+    QMap<QString, QVariantMap> nativeSettings(const QStringList &groups) const;
     void updateAccentFromActiveColors(uint scheme);
     QColor paletteAccentColor() const;
     QColor currentAccentColor() const;
     QDBusVariant readFdoColorScheme() const;
-    QDBusVariant readAccentColor() const ;
+    QDBusVariant readAccentColor() const;
 
+    // Remember the last reported values even while the palette is in use.
     bool m_hasColorScheme = false;
     uint m_colorScheme = NoPreference;
-    bool m_hasAccentColor = false;
+    enum class AccentSource { Palette, Native, ActiveColors };
+    AccentSource m_accentSource = AccentSource::Palette;
     QColor m_accentColor;
     QStringList m_activeColors;
-    QDBusInterface *m_appearance = nullptr;
-    QDBusInterface *m_appearanceProperties = nullptr;
+    quint64 m_appearanceGeneration = 0;
 };

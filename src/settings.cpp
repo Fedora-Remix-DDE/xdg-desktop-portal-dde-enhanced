@@ -9,9 +9,10 @@
 #include <QApplication>
 #include <QDBusConnection>
 #include <QDBusError>
-#include <QDBusInterface>
 #include <QDBusMessage>
 #include <QDBusMetaType>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #include <QDBusServiceWatcher>
 #include <QLoggingCategory>
 #include <QPalette>
@@ -22,6 +23,33 @@ Q_LOGGING_CATEGORY(XdgDesktopDDESetting, "xdg-dde-settings")
 static constexpr auto AppearanceService = "org.deepin.dde.Appearance1";
 static constexpr auto AppearancePath = "/org/deepin/dde/Appearance1";
 static constexpr auto AppearanceInterface = "org.deepin.dde.Appearance1";
+static const QString GtkService = QStringLiteral("org.freedesktop.impl.portal.desktop.gtk");
+static const QString PortalPath = QStringLiteral("/org/freedesktop/portal/desktop");
+static const QString SettingsInterface = QStringLiteral("org.freedesktop.impl.portal.Settings");
+
+// xdg-desktop-portal merges reads in preference order, but forwards changes
+// from *every* configured backend. Keep DDE authoritative for its own keys
+// and use the GTK backend directly for the missing toolkit settings.
+static bool isGtkSetting(const QString &group, const QString &key)
+{
+    return group.startsWith(QLatin1String("org.gnome."))
+            || (group == QLatin1String("org.freedesktop.appearance")
+                && key != QLatin1String("color-scheme") && key != QLatin1String("accent-color"));
+}
+
+template<typename T, typename Handler>
+static void querySetting(QObject *context, const QDBusMessage &request, Handler handleReply)
+{
+    // Neither D-Bus activation nor a stalled appearance provider should block
+    // the event loop that drives capture, dialogs and Request.Close.
+    auto *watcher = new QDBusPendingCallWatcher(
+            QDBusConnection::sessionBus().asyncCall(request, 1000), context);
+    QObject::connect(watcher, &QDBusPendingCallWatcher::finished, context,
+                     [handleReply](QDBusPendingCallWatcher *call) {
+                         call->deleteLater();
+                         handleReply(QDBusPendingReply<T>(*call));
+                     });
+}
 
 static uint colorSchemeFromTheme(const QString &theme)
 {
@@ -34,6 +62,10 @@ static uint colorSchemeFromTheme(const QString &theme)
 
 static bool groupMatches(const QString &group, const QStringList &patterns)
 {
+    // ReadAll([]) and ReadAll([""]) both request every namespace.
+    if (patterns.isEmpty())
+        return true;
+
     for (const QString &pattern : patterns) {
         if (pattern.isEmpty()) {
             return true;
@@ -84,116 +116,86 @@ SettingsPortal::SettingsPortal(QObject *parent)
 {
     qDBusRegisterMetaType<VariantMapMap>();
     qDBusRegisterMetaType<AccentColorArray>();
+    m_colorScheme = readFdoColorScheme().variant().toUInt();
+    m_accentColor = currentAccentColor();
     qApp->installEventFilter(this);
+
+    auto bus = QDBusConnection::sessionBus();
+    bus.connect(GtkService, PortalPath, SettingsInterface, QStringLiteral("SettingChanged"),
+                this, SLOT(onGtkSettingChanged(QString,QString,QDBusVariant)));
 
     // The Qt palette is only accurate if the DDE platform theme was loaded, which
     // is not guaranteed for a service started by the session bus. Ask the
     // appearance daemon directly on X11; Wayland uses the compositor protocol.
     if (QGuiApplication::platformName() != QLatin1String("wayland")) {
-        auto *watcher = new QDBusServiceWatcher(QString::fromLatin1(AppearanceService),
-                                                QDBusConnection::sessionBus(),
+        auto *watcher = new QDBusServiceWatcher(QString::fromLatin1(AppearanceService), bus,
                                                 QDBusServiceWatcher::WatchForOwnerChange,
                                                 this);
-        connect(watcher, &QDBusServiceWatcher::serviceRegistered,
-                this, &SettingsPortal::initAppearanceService);
-        connect(watcher, &QDBusServiceWatcher::serviceUnregistered,
-                this, &SettingsPortal::dropAppearanceService);
-        initAppearanceService();
+        connect(watcher, &QDBusServiceWatcher::serviceOwnerChanged, this,
+                [this](const QString &, const QString &oldOwner, const QString &newOwner) {
+                    if (!oldOwner.isEmpty())
+                        resetAppearance();
+                    if (!newOwner.isEmpty())
+                        refreshFromAppearanceService();
+                });
+        bus.connect(QString::fromLatin1(AppearanceService), QString::fromLatin1(AppearancePath),
+                    QString::fromLatin1(AppearanceInterface), QStringLiteral("Changed"),
+                    this, SLOT(onAppearanceChanged(QString,QString)));
+        refreshFromAppearanceService();
     }
 }
 
-void SettingsPortal::initAppearanceService()
+void SettingsPortal::resetAppearance()
 {
-    if (m_appearance)
-        return;
-
-    const QDBusConnection bus = QDBusConnection::sessionBus();
-    auto *appearance = new QDBusInterface(QString::fromLatin1(AppearanceService),
-                                          QString::fromLatin1(AppearancePath),
-                                          QString::fromLatin1(AppearanceInterface),
-                                          bus,
-                                          this);
-    if (!appearance->isValid()) {
-        delete appearance;
-        return;
-    }
-    appearance->setTimeout(1000);
-
-    auto *properties = new QDBusInterface(QString::fromLatin1(AppearanceService),
-                                          QString::fromLatin1(AppearancePath),
-                                          QStringLiteral("org.freedesktop.DBus.Properties"),
-                                          bus,
-                                          this);
-    properties->setTimeout(1000);
-
-    m_appearance = appearance;
-    m_appearanceProperties = properties;
-
-    if (!connect(appearance, SIGNAL(Changed(QString, QString)), this,
-                 SLOT(onAppearanceChanged(QString, QString)))) {
-        qCWarning(XdgDesktopDDESetting) << "cannot subscribe to appearance changes";
-    }
-
-    refreshFromAppearanceService();
-}
-
-void SettingsPortal::dropAppearanceService()
-{
-    delete m_appearance;
-    m_appearance = nullptr;
-    delete m_appearanceProperties;
-    m_appearanceProperties = nullptr;
-
-    // Without the daemon only the palette is left; report what actually changed
-    // instead of keeping the daemon's last values forever.
-    const uint previousScheme = readFdoColorScheme().variant().toUInt();
-    const QColor previousAccent = currentAccentColor();
+    // Losing either appearance source makes the palette authoritative again.
+    ++m_appearanceGeneration;
     m_hasColorScheme = false;
-    m_hasAccentColor = false;
+    m_accentSource = AccentSource::Palette;
     m_activeColors.clear();
-
-    if (readFdoColorScheme().variant().toUInt() != previousScheme) {
-        Q_EMIT SettingChanged(QStringLiteral("org.freedesktop.appearance"),
-                              QStringLiteral("color-scheme"),
-                              readFdoColorScheme());
-    }
-    if (currentAccentColor() != previousAccent) {
-        Q_EMIT SettingChanged(QStringLiteral("org.freedesktop.appearance"),
-                              QStringLiteral("accent-color"),
-                              readAccentColor());
-    }
-}
-
-QVariant SettingsPortal::appearanceProperty(const QString &name)
-{
-    const QDBusMessage reply = m_appearanceProperties->call(
-            QStringLiteral("Get"), QString::fromLatin1(AppearanceInterface), name);
-    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty()) {
-        qCDebug(XdgDesktopDDESetting) << "appearance property" << name << "failed:" << reply.type()
-                                      << reply.errorName() << reply.errorMessage();
-        return {};
-    }
-
-    return qvariant_cast<QDBusVariant>(reply.arguments().first()).variant();
+    onPaletteChanged();
 }
 
 void SettingsPortal::refreshFromAppearanceService()
 {
-    const QString theme = appearanceProperty(QStringLiteral("GlobalTheme")).toString();
-    const QColor accent =
-            QColor::fromString(appearanceProperty(QStringLiteral("QtActiveColor")).toString());
-    m_activeColors = m_appearance->call(QStringLiteral("GetActiveColors"))
-                             .arguments()
-                             .value(0)
-                             .toString()
-                             .split(QLatin1Char(','));
-    qCDebug(XdgDesktopDDESetting) << "appearance refresh: theme" << theme << "accent" << accent;
+    // QDBusInterface introspects synchronously, before its timeout can be set.
+    // Discard snapshots from a previous owner and prefer live Changed events.
+    const auto generation = ++m_appearanceGeneration;
+    auto properties = QDBusMessage::createMethodCall(
+            QString::fromLatin1(AppearanceService), QString::fromLatin1(AppearancePath),
+            QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("GetAll"));
+    properties << QString::fromLatin1(AppearanceInterface);
+    querySetting<QVariantMap>(this, properties, [this, generation](const auto &reply) {
+        if (generation != m_appearanceGeneration || reply.isError())
+            return;
+        const QVariantMap values = reply.value();
+        const QString theme = values.value(QStringLiteral("GlobalTheme")).toString();
+        const QColor accent = QColor::fromString(values.value(QStringLiteral("QtActiveColor")).toString());
+        const uint scheme = colorSchemeFromTheme(theme);
+        if (!m_hasColorScheme && !theme.isEmpty()) {
+            setColorScheme(scheme);
+            // A live light/dark pair may have arrived before we knew which
+            // half to use. Re-select it without replacing a live QtActiveColor.
+            if (m_accentSource == AccentSource::ActiveColors)
+                updateAccentFromActiveColors(scheme);
+        }
+        if (m_accentSource != AccentSource::Palette)
+            return;
+        if (accent.isValid() && (theme.isEmpty() || scheme == m_colorScheme))
+            setAccentColor(accent);
+        else if (m_hasColorScheme)
+            updateAccentFromActiveColors(m_colorScheme);
+    });
 
-    if (!theme.isEmpty())
-        setColorScheme(colorSchemeFromTheme(theme));
-
-    if (accent.isValid())
-        setAccentColor(accent);
+    const auto colors = QDBusMessage::createMethodCall(
+            QString::fromLatin1(AppearanceService), QString::fromLatin1(AppearancePath),
+            QString::fromLatin1(AppearanceInterface), QStringLiteral("GetActiveColors"));
+    querySetting<QString>(this, colors, [this, generation](const auto &reply) {
+        if (generation != m_appearanceGeneration || reply.isError() || !m_activeColors.isEmpty())
+            return;
+        m_activeColors = reply.value().split(QLatin1Char(','));
+        if (m_accentSource == AccentSource::Palette && m_hasColorScheme)
+            updateAccentFromActiveColors(m_colorScheme);
+    });
 }
 
 void SettingsPortal::onAppearanceChanged(const QString &property, const QString &value)
@@ -223,16 +225,27 @@ void SettingsPortal::updateAccentFromActiveColors(uint scheme)
 
     const QString hex = m_activeColors.at(scheme == PreferDark ? 1 : 0);
     const QColor accent = QColor::fromString(hex);
-    if (accent.isValid())
-        setAccentColor(accent);
+    if (accent.isValid()) {
+        m_accentSource = AccentSource::ActiveColors;
+        updateAccentColor(accent);
+    }
 }
 
 bool SettingsPortal::eventFilter(QObject *obj, QEvent *event)
 {
-    if (event->type() == QEvent::ApplicationPaletteChange) {
-        onPaletteChanged(qApp->palette());
+    if (obj == qApp && event->type() == QEvent::ApplicationPaletteChange) {
+        // The platform theme can update its palette in the same Wayland
+        // dispatch as the native events. Let those values take priority.
+        QMetaObject::invokeMethod(this, &SettingsPortal::onPaletteChanged, Qt::QueuedConnection);
     }
     return QDBusAbstractAdaptor::eventFilter(obj, event);
+}
+
+void SettingsPortal::onGtkSettingChanged(const QString &group, const QString &key,
+                                         const QDBusVariant &value)
+{
+    if (isGtkSetting(group, key))
+        Q_EMIT SettingChanged(group, key, value);
 }
 
 QDBusVariant SettingsPortal::Read(const QString &group,
@@ -250,21 +263,35 @@ QDBusVariant SettingsPortal::Read(const QString &group,
         }
     }
 
+    if (!message.isReplyRequired())
+        return {};
     message.setDelayedReply(true);
-    const QDBusMessage reply = message.createErrorReply(
-            QDBusError::UnknownProperty,
-            QStringLiteral("Requested setting is not supported"));
-    QDBusConnection::sessionBus().send(reply);
+    if (!isGtkSetting(group, key)) {
+        QDBusConnection::sessionBus().send(message.createErrorReply(
+                QDBusError::UnknownProperty, QStringLiteral("Requested setting is not supported")));
+        return {};
+    }
+    auto request = QDBusMessage::createMethodCall(GtkService, PortalPath, SettingsInterface,
+                                                   QStringLiteral("Read"));
+    request << group << key;
+    querySetting<QDBusVariant>(this, request, [message](const auto &reply) {
+        QDBusConnection::sessionBus().send(reply.isError()
+                ? message.createErrorReply(reply.error())
+                : message.createReply(QVariant::fromValue(reply.value())));
+    });
     return {};
 }
 
 void SettingsPortal::setColorScheme(uint scheme)
 {
-    const uint previous = readFdoColorScheme().variant().toUInt();
     m_hasColorScheme = true;
-    m_colorScheme = scheme;
+    updateColorScheme(scheme);
+}
 
-    if (scheme != previous) {
+void SettingsPortal::updateColorScheme(uint scheme)
+{
+    if (scheme != m_colorScheme) {
+        m_colorScheme = scheme;
         Q_EMIT SettingChanged(QStringLiteral("org.freedesktop.appearance"),
                               QStringLiteral("color-scheme"),
                               QDBusVariant(scheme));
@@ -273,38 +300,62 @@ void SettingsPortal::setColorScheme(uint scheme)
 
 void SettingsPortal::setAccentColor(const QColor &color)
 {
-    const QColor previous = currentAccentColor();
-    m_hasAccentColor = true;
-    m_accentColor = color;
+    m_accentSource = AccentSource::Native;
+    updateAccentColor(color);
+}
 
-    if (m_accentColor != previous) {
+void SettingsPortal::updateAccentColor(const QColor &color)
+{
+    if (color != m_accentColor) {
+        m_accentColor = color;
         Q_EMIT SettingChanged(QStringLiteral("org.freedesktop.appearance"),
                               QStringLiteral("accent-color"),
                               readAccentColor());
     }
 }
 
-void SettingsPortal::onPaletteChanged(const QPalette &palette)
+void SettingsPortal::onPaletteChanged()
 {
-    Q_UNUSED(palette);
     if (!m_hasColorScheme) {
-        Q_EMIT SettingChanged(QStringLiteral("org.freedesktop.appearance"),
-                              QStringLiteral("color-scheme"),
-                              readFdoColorScheme());
+        updateColorScheme(readFdoColorScheme().variant().toUInt());
+        if (m_accentSource == AccentSource::ActiveColors)
+            updateAccentFromActiveColors(m_colorScheme);
     }
-    if (!m_hasAccentColor) {
-        Q_EMIT SettingChanged(QStringLiteral("org.freedesktop.appearance"),
-                              QStringLiteral("accent-color"),
-                              readAccentColor());
-    }
+    if (m_accentSource == AccentSource::Palette)
+        updateAccentColor(paletteAccentColor());
 }
 
-VariantMapMap SettingsPortal::ReadAll(const QStringList &groups)
+VariantMapMap SettingsPortal::ReadAll(const QStringList &groups, const QDBusMessage &message)
 {
-    qCDebug(XdgDesktopDDESetting) << "ReadAll";
-    qCDebug(XdgDesktopDDESetting) << "ReadAll called with parameters:";
-    qCDebug(XdgDesktopDDESetting) << "    groups: " << groups;
+    if (!message.isReplyRequired())
+        return nativeSettings(groups);
 
+    message.setDelayedReply(true);
+    auto request = QDBusMessage::createMethodCall(GtkService, PortalPath, SettingsInterface,
+                                                   QStringLiteral("ReadAll"));
+    request << groups;
+    querySetting<VariantMapMap>(this, request, [this, groups, message](const auto &reply) {
+        // Sample DDE at reply time: the compositor can change while GTK is
+        // starting up. A missing or stalled GTK service still yields native data.
+        auto result = nativeSettings(groups);
+        if (!reply.isError()) {
+            const VariantMapMap extra = reply.value();
+            for (auto group = extra.cbegin(); group != extra.cend(); ++group) {
+                if (!groupMatches(group.key(), groups))
+                    continue;
+                for (auto key = group->cbegin(); key != group->cend(); ++key) {
+                    if (isGtkSetting(group.key(), key.key()))
+                        result[group.key()].insert(key.key(), key.value());
+                }
+            }
+        }
+        QDBusConnection::sessionBus().send(message.createReply(QVariant::fromValue(result)));
+    });
+    return {};
+}
+
+VariantMapMap SettingsPortal::nativeSettings(const QStringList &groups) const
+{
     VariantMapMap result;
 
     if (groupMatches(QStringLiteral("org.freedesktop.appearance"), groups)) {
@@ -343,7 +394,7 @@ QColor SettingsPortal::paletteAccentColor() const
 
 QColor SettingsPortal::currentAccentColor() const
 {
-    return m_hasAccentColor ? m_accentColor : paletteAccentColor();
+    return m_accentSource == AccentSource::Palette ? paletteAccentColor() : m_accentColor;
 }
 
 QDBusVariant SettingsPortal::readAccentColor() const
