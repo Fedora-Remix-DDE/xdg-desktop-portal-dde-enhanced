@@ -284,9 +284,23 @@ uint GlobalShortcutsController::listShortcuts(const QDBusObjectPath &handle,
         watcher->deleteLater();
         if (m_listRequests.value(pending->requestPath) != pending)
             return;
+        // A newly created session has not bound anything yet.  Do not expose
+        // enabled-but-inactive records from the persistent store here:
+        // clients (notably Chromium/Electron) use ListShortcuts to decide
+        // whether they still need to call BindShortcuts, and would otherwise
+        // skip binding for the new session after a logout/relogin.
+        PortalShortcutInfoList listed;
+        if (!reply.isError()) {
+            const PortalShortcutInfoList history = reply.value();
+            listed.reserve(history.size());
+            for (const PortalShortcutInfo &shortcut : history) {
+                if (shortcut.active)
+                    listed.append(shortcut);
+            }
+        }
         finishList(pending->requestPath,
                    reply.isError() ? OtherError : Success,
-                   reply.isError() ? PortalShortcutInfoList{} : reply.value());
+                   listed);
     });
     return Success;
 }

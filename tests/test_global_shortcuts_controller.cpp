@@ -370,6 +370,7 @@ private Q_SLOTS:
     void sessionCloseFinishesPendingBind();
     void sessionCloseDuringCommitRepliesOnceAndDeactivatesLateSuccess();
     void listBeforeBindOmitsDisabledHistory();
+    void listBeforeBindOmitsInactiveHistory();
     void requestCloseCompletesPrivateBindWithoutPublicResponse();
     void requestCloseCompletesPrivateListWithoutPublicResponse();
     void invalidParentDoesNotRetainOversizedDeclarations();
@@ -717,6 +718,34 @@ void TestGlobalShortcutsController::listBeforeBindOmitsDisabledHistory()
             "/org/freedesktop/portal/desktop/session/test/disabled_history");
     PortalShortcutInfo record = shortcutRecord(appId, QStringLiteral("action"), false);
     record.enabled = false;
+    withService([record](FakeShortcutService *service) { service->setHistory({record}); });
+    createSession(requestPath + QStringLiteral("_create"), sessionPath, appId);
+
+    QDBusPendingCallWatcher listWatcher(asyncCall(
+            m_brokerConnection,
+            QString::fromLatin1(BackendPath),
+            QString::fromLatin1(BackendInterface),
+            QStringLiteral("ListShortcuts"),
+            {QVariant::fromValue(QDBusObjectPath(requestPath)),
+             QVariant::fromValue(QDBusObjectPath(sessionPath))}));
+    QTRY_VERIFY_WITH_TIMEOUT(listWatcher.isFinished(), 3000);
+    QDBusPendingReply<uint, QVariantMap> listReply = listWatcher;
+    QVERIFY2(!listReply.isError(), qPrintable(listReply.error().message()));
+    QCOMPARE(listReply.argumentAt<0>(), uint(GlobalShortcutsController::Success));
+    const QVariantMap results = listReply.argumentAt<1>();
+    QCOMPARE(qvariant_cast<XdgShortcutList>(results.value(QStringLiteral("shortcuts"))).size(), 0);
+    closeSession(sessionPath);
+}
+
+void TestGlobalShortcutsController::listBeforeBindOmitsInactiveHistory()
+{
+    const QString appId = QStringLiteral("org.example.InactiveHistory");
+    const QString requestPath = QStringLiteral(
+            "/org/freedesktop/portal/desktop/request/test/inactive_history");
+    const QString sessionPath = QStringLiteral(
+            "/org/freedesktop/portal/desktop/session/test/inactive_history");
+    PortalShortcutInfo record = shortcutRecord(appId, QStringLiteral("action"), false);
+    record.enabled = true;
     withService([record](FakeShortcutService *service) { service->setHistory({record}); });
     createSession(requestPath + QStringLiteral("_create"), sessionPath, appId);
 
